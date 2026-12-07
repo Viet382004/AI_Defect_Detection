@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="AI/AI.csproj" />
+  <Project Path="YOLO_OpenCV_Detection/YOLO_OpenCV_Detection.csproj" />
+</Solution>
