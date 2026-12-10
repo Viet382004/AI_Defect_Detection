@@ -1,131 +1,128 @@
-# YOLO_OpenCV_Detection — Hướng dẫn cấu trúc & vận hành
+# YOLO_OpenCV_Detection — Giải thích bản chất & Hướng dẫn cho người mới bắt đầu
 
-Ứng dụng WinForms (`.NET 11` / `net11.0-windows`) kết hợp **OpenCvSharp4** (xử lý ảnh, đọc video/webcam) và **Microsoft.ML.OnnxRuntime** (chạy suy luận mô hình YOLO định dạng `.onnx`).
+Tài liệu này giúp bạn hiểu **bản chất chương trình hoạt động như thế nào**, **vai trò của từng phần code**, và **từng bước chạy thử từ con số 0** (kể cả khi bạn chưa từng làm việc với YOLO, OpenCV hay C# WinForms).
 
 ---
 
-## 1. Cấu trúc thư mục dự án
+## 1. Bản chất của chương trình là gì?
+
+Hãy tưởng tượng chương trình này giống như **một nhân viên QC (kiểm tra chất lượng) tự động** gồm 3 bộ phận phối hợp với nhau:
+
+1. **Đôi mắt — OpenCV (`OpenCvSharp4`)**:
+   - Nhiệm vụ: Lấy hình ảnh từ **file ảnh**, **file video**, hoặc **camera/webcam** đang quay trực tiếp.
+   - Sau khi AI nhận diện xong, OpenCV cũng là công cụ **vẽ khung chữ nhật, viết tên vật thể và độ chính xác** lên bức ảnh để mắt người nhìn thấy.
+2. **Bộ não AI — YOLO (`Microsoft.ML.OnnxRuntime`)**:
+   - Nhiệm vụ: Nhìn vào bức ảnh OpenCV đưa cho và trả lời 2 câu hỏi: *"Trong ảnh có vật gì?"* và *"Nó nằm ở tọa độ nào?"*.
+   - Chương trình không tự train AI, mà **chạy lại file mô hình đã train sẵn có đuôi `.onnx`** (ví dụ `yolov8n.onnx` hoặc `best.onnx` của riêng bạn). Nhờ dùng **ONNX Runtime**, ứng dụng chạy trực tiếp bằng C# trên Windows mà **không cần cài Python hay PyTorch**.
+3. **Bảng điều khiển — WinForms (`Form1`)**:
+   - Nhiệm vụ: Tạo cửa sổ phần mềm có nút bấm, thanh trượt và khung hình để bạn thao tác, xem kết quả trực tiếp và lưu ảnh lại.
+
+---
+
+## 2. Luồng hoạt động từ lúc lấy ảnh đến khi hiện kết quả
+
+Mỗi khi có 1 bức ảnh mới (hoặc 1 khung hình từ camera), chương trình đi qua đúng **6 bước** sau:
 
 ```text
-YOLO_OpenCV_Detection
-├── Dependencies/          # Ghi chú các gói NuGet sử dụng trong .csproj
-├── Forms/
-│   ├── SettingsForm.cs    # Cửa sổ cài đặt model, file nhãn, camera index, GPU
-│   └── SettingsForm.Designer.cs
-├── Models/
-│   ├── DetectionResult.cs # Kết quả 1 vật thể (ClassId, Label, Confidence, BoundingBox)
-│   ├── YoloConfig.cs      # Cấu hình model ONNX (đường dẫn, kích thước input, ngưỡng)
-│   └── AppSettings.cs     # Cấu hình ứng dụng (CameraIndex, ShowFps, ShowConfidence)
-├── Services/
-│   ├── IObjectDetector.cs    # Interface chuẩn hóa bộ nhận diện
-│   ├── YoloOnnxDetector.cs   # Bộ suy luận YOLO ONNX (YOLOv5, YOLOv8, YOLOv11)
-│   ├── OpenCvVideoService.cs # Dịch vụ đọc Webcam & Video chạy trên luồng nền
-│   └── LabelService.cs       # Đọc danh sách tên lớp từ file .names / .txt
-├── Helpers/
-│   ├── ImageHelper.cs     # Letterbox resize, vẽ Bounding Box, FPS, chuyển Mat -> Bitmap
-│   ├── NmsHelper.cs       # Tính IoU và lọc Non-Maximum Suppression (NMS)
-│   └── FileHelper.cs      # Các hộp thoại mở/lưu file (.onnx, .names, ảnh, video)
-├── Resources/
-│   └── coco.names         # Danh sách 80 lớp COCO mặc định
-├── Form1.cs               # Form chính điều khiển UI và luồng xử lý
-├── Form1.Designer.cs      # Thiết kế giao diện Form1
-├── Form1.resx
-├── Program.cs             # Điểm vào (Entry point) khởi chạy Form1
-└── YOLO_OpenCV_Detection.csproj
+[1. Ảnh / Video / Camera]
+         │  (OpenCvVideoService / Cv2.ImRead)
+         ▼
+[2. Chuẩn hóa kích thước ảnh - Letterbox]
+         │  (ImageHelper.Letterbox -> đưa về 640x640, thêm viền xám để không méo hình)
+         ▼
+[3. Đưa ảnh vào bộ não YOLO ONNX]
+         │  (YoloOnnxDetector -> đổi màu BGR->RGB, chuẩn hóa pixel 0..1, chạy InferenceSession)
+         ▼
+[4. Lọc kết quả]
+         │  - Bỏ các dự đoán có độ tự tin < Confidence Threshold
+         │  - NmsHelper.ApplyNms: Gộp/xóa các khung vẽ trùng nhau trên cùng 1 vật thể
+         ▼
+[5. Vẽ khung & tên lên ảnh]
+         │  (ImageHelper.DrawDetections + DrawFps)
+         ▼
+[6. Hiển thị lên màn hình]
+            (Form1 cập nhật PictureBox, danh sách vật thể bên phải và FPS ở thanh dưới)
 ```
 
 ---
 
-## 2. Giải thích chi tiết từng thành phần code
+## 3. Giải thích các khái niệm quan trọng (dành cho người mới)
 
-### 2.1. `Models/` — Các lớp dữ liệu
-
-- **`DetectionResult.cs`**:
-  Đại diện cho một vật thể được YOLO phát hiện gồm:
-  - `ClassId`: chỉ số lớp (ví dụ `0`, `1`, ...).
-  - `Label`: tên lớp lấy từ file nhãn (ví dụ `person`, `bottle`, hoặc tên sản phẩm nhà máy).
-  - `Confidence`: độ tin cậy từ `0.0` đến `1.0`.
-  - `BoundingBox` (`RectangleF`): tọa độ `(X, Y, Width, Height)` đã quy đổi về kích thước ảnh gốc.
-- **`YoloConfig.cs`**:
-  Lưu cấu hình suy luận: `ModelPath`, `LabelsPath` (mặc định `Resources\coco.names`), `InputWidth` / `InputHeight` (mặc định `640x640`), `ConfidenceThreshold` (`0.45f`), `NmsThreshold` (`0.50f`), `UseGpu` (`false`).
-- **`AppSettings.cs`**:
-  Lưu cấu hình phần mềm: `CameraIndex` (mặc định `0`), `ShowFps`, `ShowConfidence`, `OutputDirectory`.
-
----
-
-### 2.2. `Helpers/` — Tiền xử lý ảnh, NMS và hộp thoại
-
-- **`ImageHelper.cs`**:
-  - `Letterbox(source, targetWidth, targetHeight, out scale, out padX, out padY)`:
-    Resize ảnh giữ nguyên tỷ lệ khung hình để vừa với kích thước đầu vào của YOLO (ví dụ `640x640`), phần dư được chèn viền xám `Scalar(114, 114, 114)`. Các giá trị `scale`, `padX`, `padY` được trả ra để bước hậu xử lý quy đổi ngược tọa độ bounding box về đúng vị trí trên ảnh gốc.
-  - `DrawDetections(source, detections, showConfidence)`:
-    Clone ảnh gốc và vẽ khung chữ nhật (`Cv2.Rectangle`), nền nhãn và chữ (`Cv2.PutText`) theo bảng màu `Palette`.
-  - `DrawFps(frame, fps)`:
-    Ghi chỉ số FPS góc trên bên trái khung hình.
-  - `MatToBitmap(mat)`:
-    Chuyển `OpenCvSharp.Mat` sang `System.Drawing.Bitmap` để hiển thị lên `PictureBox` của WinForms.
-
-- **`NmsHelper.cs`**:
-  - `CalculateIoU(a, b)`: Tính tỷ lệ giao trên hợp (Intersection over Union) giữa hai khung hình chữ nhật.
-  - `ApplyNms(detections, nmsThreshold)`: Nhóm các detection theo `ClassId`, sắp xếp giảm dần theo `Confidence` và loại bỏ các khung trùng lặp có `IoU > nmsThreshold`.
-
-- **`FileHelper.cs`**:
-  Cung cấp `BrowseOnnxModel()`, `BrowseLabelsFile()`, `BrowseImageFile()`, `BrowseVideoFile()`, `SaveImageFile()` dùng `OpenFileDialog` / `SaveFileDialog`.
+- **File `.onnx` (ví dụ `best.onnx`) là gì?**
+  Là "bộ não" đã được huấn luyện xong (train trên máy chủ/Colab bằng Python) rồi xuất ra định dạng chuẩn ONNX. Muốn nhận diện đồ vật gì (linh kiện, vết trầy, chai nước, người...), bạn phải nạp đúng file `.onnx` đã học loại đồ vật đó.
+- **File nhãn (`.names` hoặc `.txt`) là gì?**
+  AI không trả về chữ `"chai_nuoc"` hay `"loi_xuoc"` mà chỉ trả về **con số thứ tự** (`0`, `1`, `2`...). File nhãn là bảng dịch từ số sang chữ (dòng 1 là class `0`, dòng 2 là class `1`...). Mặc định chương trình kèm sẵn `Resources/coco.names` cho 80 đồ vật phổ biến.
+- **Confidence Threshold (Ngưỡng tin cậy — mặc định `0.45`) là gì?**
+  Là mức độ "chắc chắn" tối thiểu để AI dám kết luận.
+  - Kéo **tăng lên** (ví dụ `0.70`): AI chỉ hiện những vật nó rất chắc chắn -> **ít báo nhầm**, nhưng dễ **bỏ sót** vật mờ.
+  - Kéo **giảm xuống** (ví dụ `0.25`): AI bắt nhạy hơn -> **ít bỏ sót**, nhưng dễ **báo nhầm**.
+- **NMS Threshold (Ngưỡng lọc trùng — mặc định `0.50`) là gì?**
+  Khi AI tìm thấy 1 cái cốc, nó thường vẽ ra 3-4 khung hơi lệch nhau quanh cái cốc đó. Thuật toán NMS sẽ giữ lại khung có điểm cao nhất và xóa các khung chồng chéo vượt quá ngưỡng này.
+- **Letterbox là gì?**
+  Mô hình YOLO yêu cầu ảnh đầu vào phải là hình vuông đúng kích thước (thường là `640x640`). Nếu kéo giãn ảnh chữ nhật `1920x1080` thành hình vuông sẽ làm vật thể bị bẹp. `Letterbox` thu nhỏ ảnh giữ đúng tỷ lệ rồi chèn thêm viền xám ở phần trống, sau đó tính ngược lại tọa độ để vẽ khung khớp 100% lên ảnh gốc.
 
 ---
 
-### 2.3. `Services/` — Suy luận YOLO & đọc Camera/Video
+## 4. Cấu trúc thư mục & Vai trò từng file trong code
 
-- **`LabelService.cs`**:
-  `LoadLabels(path)` đọc từng dòng trong file `.names` hoặc `.txt`, bỏ dòng trống và trả về mảng `string[]`. Nếu truyền đường dẫn tương đối (như `Resources\coco.names`), hàm tự nối với `AppDomain.CurrentDomain.BaseDirectory`.
+```text
+YOLO_OpenCV_Detection
+├── Dependencies/              # Ghi chú các thư viện NuGet đã cài trong .csproj
+├── Forms/
+│   ├── SettingsForm.cs        # Cửa sổ Cài đặt (chọn model, file nhãn, camera index, GPU)
+│   └── SettingsForm.Designer.cs
+├── Models/                    # Các khuôn mẫu dữ liệu (chỉ chứa thuộc tính, không xử lý nặng)
+│   ├── DetectionResult.cs     # Chứa thông tin 1 vật phát hiện: ClassId, Label, Confidence, BoundingBox
+│   ├── YoloConfig.cs          # Chứa cấu hình model: đường dẫn .onnx, file nhãn, ngưỡng Conf/NMS, GPU
+│   └── AppSettings.cs         # Chứa cài đặt app: CameraIndex, bật/tắt FPS, bật/tắt % tin cậy
+├── Services/                  # Phần xử lý nghiệp vụ chính (AI & Camera)
+│   ├── IObjectDetector.cs     # Bản thiết kế chung cho bộ nhận diện
+│   ├── YoloOnnxDetector.cs    # Chạy mô hình YOLO ONNX (hỗ trợ YOLOv5, YOLOv8, YOLOv11)
+│   ├── OpenCvVideoService.cs  # Đọc camera/video liên tục ở luồng nền để không đơ giao diện
+│   └── LabelService.cs        # Đọc file .names / .txt thành danh sách tên lớp
+├── Helpers/                   # Các hàm tiện ích dùng chung
+│   ├── ImageHelper.cs         # Letterbox, vẽ khung + chữ + FPS, đổi Mat (OpenCV) -> Bitmap (WinForms)
+│   ├── NmsHelper.cs           # Tính độ chồng lấn IoU và lọc trùng NMS
+│   └── FileHelper.cs          # Mở hộp thoại Windows chọn file ảnh, video, model, lưu ảnh
+├── Resources/
+│   └── coco.names             # Danh sách 80 nhãn chuẩn COCO đi kèm sẵn
+├── Form1.cs                   # Code điều khiển giao diện chính & nối Camera với YOLO
+├── Form1.Designer.cs          # Code bố cục nút bấm, khung ảnh, thanh trượt của Form1
+├── Form1.resx
+├── Program.cs                 # Điểm khởi đầu chạy ứng dụng (mở Form1)
+└── YOLO_OpenCV_Detection.csproj
+```
 
-- **`YoloOnnxDetector.cs`** (triển khai `IObjectDetector`):
-  1. `LoadModel(config)`:
-     - Tạo `InferenceSession` của ONNX Runtime từ `config.ModelPath`.
-     - Nếu `config.UseGpu == true`, thử bật `AppendExecutionProvider_CUDA(0)` (nếu máy không có CUDA sẽ tự động fallback về CPU).
-     - Tự động đọc kích thước đầu vào từ metadata của model (`dims[2]`, `dims[3]`) và nạp danh sách nhãn qua `LabelService.LoadLabels`.
-  2. `Detect(Mat image)`:
-     - Tiền xử lý ảnh bằng `ImageHelper.Letterbox(...)`.
-     - `MatToTensor(...)`: Chuyển hệ màu từ `BGR` (mặc định của OpenCV) sang `RGB`, chuẩn hóa giá trị pixel về `[0, 1]` và đưa vào `DenseTensor<float>` kích thước `[1, 3, height, width]` (NCHW).
-     - Gọi `_session.Run(inputs)` để suy luận.
-     - `ParseOutput(...)`: Tự động nhận diện 2 định dạng output phổ biến của YOLO:
-       - **YOLOv8 / YOLOv11**: shape `[1, 4 + numClasses, numBoxes]` (`dims[1] < dims[2]`).
-       - **YOLOv5**: shape `[1, numBoxes, 5 + numClasses]`.
-     - `AddDetection(...)`: Quy đổi tọa độ tâm `(cx, cy, w, h)` từ không gian letterbox về tọa độ `(x, y, boxW, boxH)` trên ảnh gốc và giới hạn trong khung ảnh (`Math.Clamp`).
-     - Trả về danh sách đã lọc qua `NmsHelper.ApplyNms(...)`.
-
-- **`OpenCvVideoService.cs`**:
-  - `StartCamera(cameraIndex)`: Mở webcam bằng `VideoCapture(cameraIndex, VideoCaptureAPIs.DSHOW)` (fallback sang `VideoCapture(cameraIndex)` nếu cần) rồi gọi `StartLoop(isVideoFile: false)`.
-  - `StartVideo(videoPath)`: Mở file video và giữ nhịp FPS gốc của video bằng `Task.Delay`.
-  - `StartLoop(...)`: Chạy vòng lặp đọc từng frame trong `Task.Run` với `CancellationToken`, tính FPS tức thời bằng `Stopwatch` và phát sự kiện `FrameCaptured(clonedMat, fps)`.
-  - `Stop()`: Hủy token, giải phóng `VideoCapture` an toàn.
-
----
-
-### 2.4. `Form1.cs` & `Forms/SettingsForm.cs` — Luồng vận hành giao diện
-
-- **`Form1.cs`**:
-  - Khởi tạo `_detector` (`YoloOnnxDetector`) và `_videoService` (`OpenCvVideoService`), đăng ký sự kiện `FrameCaptured` và `PlaybackCompleted`.
-  - Khi người dùng bấm **Load Model (.onnx)** -> gọi `_detector.LoadModel(_yoloConfig)`.
-  - Khi bấm **Start Webcam** hoặc **Open Video** -> `_videoService` chạy nền và bắn từng frame vào `VideoService_FrameCaptured`.
-  - `VideoService_FrameCaptured`: Dùng `Interlocked.CompareExchange(ref _isProcessingFrame, 1, 0)` để **bỏ qua frame mới nếu frame trước chưa suy luận xong**, tránh nghẽn bộ nhớ/độ trễ khi chạy camera realtime.
-  - `ProcessAndDisplayFrame(frame, fps)`:
-    - Nếu `_detector.IsLoaded == true` -> gọi `_detector.Detect(frame)` và vẽ khung bằng `ImageHelper.DrawDetections`.
-    - Nếu chưa nạp model -> chỉ hiển thị khung hình thô từ camera/ảnh.
-    - Chuyển sang `Bitmap` và dùng `BeginInvoke` để cập nhật `pictureBoxDisplay` (đồng thời `Dispose()` ảnh cũ để không rò rỉ RAM) và cập nhật danh sách `lstDetections`, số lượng vật thể, FPS.
-  - Thanh trượt `trackConfidence` và `trackNms` cho phép thay đổi ngưỡng ngay lập tức trong lúc chạy.
-  - `OnFormClosing`: Dừng camera, giải phóng `_videoService`, `_detector`, `_currentSourceMat` và ảnh trên `PictureBox`.
+### Cơ chế chống đơ & chống trễ hình trong `Form1.cs`:
+- Camera gửi hình liên tục (30 khung hình/giây), nhưng AI có thể chỉ xử lý kịp 10–15 khung hình/giây trên CPU.
+- Trong `Form1.cs`, biến `_isProcessingFrame` kết hợp `Interlocked.CompareExchange` hoạt động như một **cổng gác**: nếu AI đang bận xử lý khung hình cũ thì khung hình mới vừa tới sẽ được bỏ qua ngay, giúp camera không bị dồn ứ và không bị trễ hình (lag).
+- Các ảnh `Bitmap` cũ sau khi hiển thị đều được gọi `.Dispose()` để giải phóng RAM liên tục, chạy lâu không bị tràn bộ nhớ.
 
 ---
 
-## 3. Câu hỏi thường gặp: Có cần file `best.onnx` để chạy & tự mở cam phát hiện vật phẩm nhà máy không?
+## 5. Hướng dẫn chạy chương trình từng bước (từ con số 0)
 
-1. **Có bắt buộc phải có file `best.onnx` (hoặc file `.onnx` khác) không?**
-   - **Có.** Để YOLO nhận diện được vật phẩm cụ thể trong nhà máy (lỗi sản phẩm, linh kiện, thùng hàng, v.v.), bạn **bắt buộc phải có**:
-     1. File model đã train và export sang ONNX (ví dụ `best.onnx`).
-     2. File nhãn lớp tương ứng (ví dụ `classes.txt` hoặc `custom.names`) có thứ tự các dòng khớp với các class bạn đã train trong `best.onnx`.
-   - Nếu **chưa nạp file `.onnx`**, khi bấm Run và mở camera, chương trình vẫn mở được webcam và hiển thị hình ảnh bình thường, nhưng sẽ không chạy bước detect (`_detector.IsLoaded == false`).
+### Bước 1: Chuẩn bị môi trường
+- Máy tính Windows đã cài **.NET SDK** (hiện tại project cấu hình `net11.0-windows`) hoặc **Visual Studio** có workload *.NET desktop development*.
+- Có sẵn **1 file mô hình YOLO `.onnx`** (ví dụ `yolov8n.onnx` để test với đồ vật thông thường, hoặc `best.onnx` tự train cho sản phẩm nhà máy).
 
-2. **Hiện tại khi nhấn Run, chương trình hoạt động thế nào?**
-   - Theo thiết kế hiện tại trong `Form1.cs`: khi nhấn Run, cửa sổ chính mở lên ở trạng thái chờ. Bạn cần nhấn **Load Model (.onnx)** (chọn `best.onnx`), sau đó nhấn **Start Webcam** (hoặc chỉnh file nhãn + Camera Index trong **Settings**).
-   - **Nếu bạn muốn nhấn Run là tự nạp `best.onnx` và tự mở cam nhà máy để detect ngay lập tức** (không cần bấm nút thủ công): chỉ cần đặt `best.onnx` và file nhãn vào thư mục `Resources/` (set `Copy to Output Directory = PreserveNewest`), sau đó thêm logic tự nạp model + gọi `_videoService.StartCamera(...)` trong sự kiện `Form1_Load`.
+### Bước 2: Mở & chạy chương trình
+- **Cách 1 (Dùng Visual Studio):**
+  1. Mở file `AI.slnx` ở thư mục gốc.
+  2. Ở cột **Solution Explorer** bên phải, bấm chuột phải vào `YOLO_OpenCV_Detection` -> chọn **Set as Startup Project**.
+  3. Bấm **F5** (hoặc nút **Start** màu xanh) để chạy.
+- **Cách 2 (Dùng Terminal / PowerShell):**
+  Mở Terminal tại thư mục gốc chứa solution và gõ:
+  ```powershell
+  dotnet run --project YOLO_OpenCV_Detection\YOLO_OpenCV_Detection.csproj
+  ```
+
+### Bước 3: Thao tác trên giao diện khi phần mềm hiện lên
+1. Bấm **`Load Model (.onnx)`** -> chọn tới file `.onnx` của bạn (ví dụ `best.onnx`). Thanh trạng thái dưới cùng sẽ báo `Model loaded: ...`.
+   - *(Nếu `best.onnx` dùng bộ nhãn riêng khác 80 lớp COCO, bấm **`Settings`** -> mục **Labels File** chọn tới file `.txt`/`.names` của bạn -> **Save**).*
+2. Chọn nguồn đầu vào:
+   - **`Open Image`**: Chọn 1 tấm ảnh để test nhận diện tĩnh.
+   - **`Open Video`**: Chọn 1 đoạn video có sẵn để xem AI chạy qua từng khung hình.
+   - **`Start Webcam`**: Bật camera đang cắm vào máy để nhận diện trực tiếp (nếu có nhiều camera, vào **`Settings`** chỉnh **Camera Index** thành `0`, `1`, `2`...).
+3. Kéo 2 thanh trượt **`Confidence Threshold`** và **`NMS Threshold`** bên phải để tinh chỉnh độ nhạy ngay lập tức.
+4. Bấm **`Save Result`** nếu muốn lưu ảnh đã khoanh khung ra máy, hoặc **`Stop`** để dừng camera/video.

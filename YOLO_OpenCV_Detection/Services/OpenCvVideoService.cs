@@ -36,7 +36,10 @@ namespace YOLO_OpenCV_Detection.Services
         public void StartVideo(string videoPath)
         {
             Stop();
-            _capture = new VideoCapture(videoPath);
+            _capture = new VideoCapture(videoPath, VideoCaptureAPIs.FFMPEG);
+            if (!_capture.IsOpened())
+                _capture = new VideoCapture(videoPath);
+
             if (!_capture.IsOpened())
                 throw new InvalidOperationException($"Cannot open video file: {videoPath}");
 

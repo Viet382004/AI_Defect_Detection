@@ -65,18 +65,30 @@ namespace YOLO_OpenCV_Detection
             if (string.IsNullOrEmpty(imagePath))
                 return;
 
-            _videoService.Stop();
-            _currentSourceMat?.Dispose();
-            _currentSourceMat = Cv2.ImRead(imagePath, ImreadModes.Color);
-
-            if (_currentSourceMat.Empty())
+            try
             {
-                MessageBox.Show("Could not read the selected image.", "Image Error",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+                _videoService.Stop();
+                _currentSourceMat?.Dispose();
 
-            ProcessAndDisplayFrame(_currentSourceMat, fps: 0);
+                byte[] imageBytes = System.IO.File.ReadAllBytes(imagePath);
+                _currentSourceMat = Cv2.ImDecode(imageBytes, ImreadModes.Color);
+
+                if (_currentSourceMat == null || _currentSourceMat.Empty())
+                {
+                    MessageBox.Show("Could not read the selected image.", "Image Error",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                UpdateStatus($"Image: {System.IO.Path.GetFileName(imagePath)} ({_currentSourceMat.Width}x{_currentSourceMat.Height})");
+                ProcessAndDisplayFrame(_currentSourceMat, fps: 0);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error opening/detecting image:\n{ex.Message}", "Image Error",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                UpdateStatus($"Image error: {ex.Message}");
+            }
         }
 
         private void btnOpenVideo_Click(object? sender, EventArgs e)
@@ -182,14 +194,31 @@ namespace YOLO_OpenCV_Detection
             if (Interlocked.CompareExchange(ref _isProcessingFrame, 1, 0) != 0)
                 return;
 
-            try
+            var frameCopy = frame.Clone();
+            System.Threading.Tasks.Task.Run(() =>
             {
-                ProcessAndDisplayFrame(frame, fps);
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _isProcessingFrame, 0);
-            }
+                try
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    ProcessAndDisplayFrame(frameCopy, fps);
+                    sw.Stop();
+
+                    if (_detector.IsLoaded && sw.Elapsed.TotalSeconds > 0 && !IsDisposed)
+                    {
+                        double detectFps = 1.0 / sw.Elapsed.TotalSeconds;
+                        BeginInvoke(new Action(() => lblFpsStatus.Text = $"FPS: {detectFps:F1}"));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    UpdateStatus($"Detection error: {ex.Message}");
+                }
+                finally
+                {
+                    frameCopy.Dispose();
+                    Interlocked.Exchange(ref _isProcessingFrame, 0);
+                }
+            });
         }
 
         private void VideoService_PlaybackCompleted()
@@ -233,7 +262,7 @@ namespace YOLO_OpenCV_Detection
                 return;
             }
 
-            BeginInvoke(new Action(() =>
+            void UpdateUi()
             {
                 var oldImage = pictureBoxDisplay.Image;
                 pictureBoxDisplay.Image = bitmap;
@@ -250,7 +279,12 @@ namespace YOLO_OpenCV_Detection
                 lblDetectionCount.Text = $"Objects: {detections.Count}";
                 if (fps > 0)
                     lblFpsStatus.Text = $"FPS: {fps:F1}";
-            }));
+            }
+
+            if (InvokeRequired)
+                BeginInvoke(new Action(UpdateUi));
+            else
+                UpdateUi();
         }
 
         private void UpdateStatus(string message)

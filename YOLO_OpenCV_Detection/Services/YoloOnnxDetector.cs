@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
@@ -11,13 +12,14 @@ using YOLO_OpenCV_Detection.Models;
 namespace YOLO_OpenCV_Detection.Services
 {
     /// <summary>
-    /// YOLO ONNX inference service supporting YOLOv5, YOLOv8, and YOLOv11 models via ONNX Runtime + OpenCvSharp.
+    /// YOLO ONNX inference service supporting YOLOv5, YOLOv8, YOLOv11, and end2end (nms=True) ONNX models.
     /// </summary>
     public class YoloOnnxDetector : IObjectDetector
     {
         private InferenceSession? _session;
         private string[] _labels = Array.Empty<string>();
         private string _inputName = "images";
+        private byte[]? _rgbBuffer;
 
         public bool IsLoaded => _session != null;
         public YoloConfig Config { get; private set; } = new YoloConfig();
@@ -29,7 +31,11 @@ namespace YOLO_OpenCV_Detection.Services
 
             Config = config ?? throw new ArgumentNullException(nameof(config));
 
-            var options = new SessionOptions();
+            var options = new SessionOptions
+            {
+                GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL
+            };
+
             if (config.UseGpu)
             {
                 try
@@ -52,6 +58,7 @@ namespace YOLO_OpenCV_Detection.Services
                 Config.InputWidth = dims[3];
             }
 
+            _rgbBuffer = new byte[Config.InputWidth * Config.InputHeight * 3];
             _labels = LabelService.LoadLabels(config.LabelsPath);
         }
 
@@ -84,23 +91,39 @@ namespace YOLO_OpenCV_Detection.Services
             return NmsHelper.ApplyNms(rawDetections, Config.NmsThreshold);
         }
 
-        private static DenseTensor<float> MatToTensor(Mat bgrMat, int width, int height)
+        private DenseTensor<float> MatToTensor(Mat bgrMat, int width, int height)
         {
             using var rgb = new Mat();
             Cv2.CvtColor(bgrMat, rgb, ColorConversionCodes.BGR2RGB);
 
-            var tensor = new DenseTensor<float>(new[] { 1, 3, height, width });
-            var indexer = rgb.GetGenericIndexer<Vec3b>();
+            int pixelCount = width * height;
+            int requiredBytes = pixelCount * 3;
+            if (_rgbBuffer == null || _rgbBuffer.Length != requiredBytes)
+                _rgbBuffer = new byte[requiredBytes];
 
-            for (int y = 0; y < height; y++)
+            if (rgb.IsContinuous())
             {
-                for (int x = 0; x < width; x++)
-                {
-                    Vec3b pixel = indexer[y, x];
-                    tensor[0, 0, y, x] = pixel.Item0 / 255.0f;
-                    tensor[0, 1, y, x] = pixel.Item1 / 255.0f;
-                    tensor[0, 2, y, x] = pixel.Item2 / 255.0f;
-                }
+                Marshal.Copy(rgb.Data, _rgbBuffer, 0, requiredBytes);
+            }
+            else
+            {
+                using var contiguous = rgb.Clone();
+                Marshal.Copy(contiguous.Data, _rgbBuffer, 0, requiredBytes);
+            }
+
+            var tensor = new DenseTensor<float>(new[] { 1, 3, height, width });
+            Span<float> span = tensor.Buffer.Span;
+
+            const float inv255 = 1.0f / 255.0f;
+            int gOffset = pixelCount;
+            int bOffset = pixelCount * 2;
+
+            for (int i = 0; i < pixelCount; i++)
+            {
+                int srcIdx = i * 3;
+                span[i] = _rgbBuffer[srcIdx] * inv255;
+                span[gOffset + i] = _rgbBuffer[srcIdx + 1] * inv255;
+                span[bOffset + i] = _rgbBuffer[srcIdx + 2] * inv255;
             }
 
             return tensor;
@@ -118,6 +141,41 @@ namespace YOLO_OpenCV_Detection.Services
             var dims = output.Dimensions;
             if (dims.Length != 3)
                 return detections;
+
+            // End-to-end NMS-exported YOLO format: [1, numDetections, 6] => [x1, y1, x2, y2, conf, classId]
+            if (dims[2] == 6)
+            {
+                int count = dims[1];
+                for (int i = 0; i < count; i++)
+                {
+                    float conf = output[0, i, 4];
+                    if (conf < Config.ConfidenceThreshold)
+                        continue;
+
+                    float x1 = output[0, i, 0];
+                    float y1 = output[0, i, 1];
+                    float x2 = output[0, i, 2];
+                    float y2 = output[0, i, 3];
+                    int classId = (int)Math.Round(output[0, i, 5]);
+
+                    if (x2 <= 1.05f && y2 <= 1.05f)
+                    {
+                        x1 *= Config.InputWidth;
+                        x2 *= Config.InputWidth;
+                        y1 *= Config.InputHeight;
+                        y2 *= Config.InputHeight;
+                    }
+
+                    float cx = (x1 + x2) * 0.5f;
+                    float cy = (y1 + y2) * 0.5f;
+                    float w = x2 - x1;
+                    float h = y2 - y1;
+
+                    AddDetection(detections, cx, cy, w, h, classId, conf, origWidth, origHeight, scale, padX, padY);
+                }
+
+                return detections;
+            }
 
             // YOLOv8/v11 format: [1, 4 + numClasses, numBoxes]
             // YOLOv5 format:     [1, numBoxes, 5 + numClasses]
@@ -151,6 +209,14 @@ namespace YOLO_OpenCV_Detection.Services
                     float cy = output[0, 1, i];
                     float w = output[0, 2, i];
                     float h = output[0, 3, i];
+
+                    if (cx <= 1.05f && cy <= 1.05f && w <= 1.05f && h <= 1.05f)
+                    {
+                        cx *= Config.InputWidth;
+                        cy *= Config.InputHeight;
+                        w *= Config.InputWidth;
+                        h *= Config.InputHeight;
+                    }
 
                     AddDetection(detections, cx, cy, w, h, bestClass, maxScore, origWidth, origHeight, scale, padX, padY);
                 }
@@ -188,6 +254,14 @@ namespace YOLO_OpenCV_Detection.Services
                     float w = output[0, i, 2];
                     float h = output[0, i, 3];
 
+                    if (cx <= 1.05f && cy <= 1.05f && w <= 1.05f && h <= 1.05f)
+                    {
+                        cx *= Config.InputWidth;
+                        cy *= Config.InputHeight;
+                        w *= Config.InputWidth;
+                        h *= Config.InputHeight;
+                    }
+
                     AddDetection(detections, cx, cy, w, h, bestClass, conf, origWidth, origHeight, scale, padX, padY);
                 }
             }
@@ -219,7 +293,9 @@ namespace YOLO_OpenCV_Detection.Services
             boxW = Math.Clamp(boxW, 0, origWidth - x);
             boxH = Math.Clamp(boxH, 0, origHeight - y);
 
-            string label = classId < _labels.Length ? _labels[classId] : $"class_{classId}";
+            string label = classId >= 0 && classId < _labels.Length
+                ? _labels[classId]
+                : $"class_{classId}";
 
             detections.Add(new DetectionResult
             {
