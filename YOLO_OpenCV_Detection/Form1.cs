@@ -15,6 +15,7 @@ namespace YOLO_OpenCV_Detection
     {
         private readonly IObjectDetector _detector = new YoloOnnxDetector();
         private readonly OpenCvVideoService _videoService = new OpenCvVideoService();
+        private readonly SimpleObjectTracker _tracker = new SimpleObjectTracker();
         private YoloConfig _yoloConfig = new YoloConfig();
         private AppSettings _appSettings = new AppSettings();
 
@@ -68,6 +69,7 @@ namespace YOLO_OpenCV_Detection
             try
             {
                 _videoService.Stop();
+                _tracker.Reset();
                 _currentSourceMat?.Dispose();
 
                 byte[] imageBytes = System.IO.File.ReadAllBytes(imagePath);
@@ -99,6 +101,7 @@ namespace YOLO_OpenCV_Detection
 
             try
             {
+                _tracker.Reset();
                 _videoService.StartVideo(videoPath);
                 UpdateStatus($"Playing video: {System.IO.Path.GetFileName(videoPath)}");
             }
@@ -113,6 +116,7 @@ namespace YOLO_OpenCV_Detection
         {
             try
             {
+                _tracker.Reset();
                 _videoService.StartCamera(_appSettings.CameraIndex);
                 UpdateStatus($"Webcam #{_appSettings.CameraIndex} started.");
             }
@@ -126,6 +130,7 @@ namespace YOLO_OpenCV_Detection
         private void btnStop_Click(object? sender, EventArgs e)
         {
             _videoService.Stop();
+            _tracker.Reset();
             UpdateStatus("Stopped.");
         }
 
@@ -235,16 +240,20 @@ namespace YOLO_OpenCV_Detection
                 return;
 
             List<DetectionResult> detections;
+            List<ModelInspectionResult> inspections;
             Mat annotated;
 
             if (_detector.IsLoaded)
             {
                 detections = _detector.Detect(frame);
-                annotated = ImageHelper.DrawDetections(frame, detections, _appSettings.ShowConfidence);
+                detections = _tracker.Update(detections);
+                inspections = AssyInspectionService.Evaluate(detections, requiredLabels: 2);
+                annotated = ImageHelper.DrawInspectionResults(frame, detections, inspections, _appSettings.ShowConfidence);
             }
             else
             {
                 detections = new List<DetectionResult>();
+                inspections = new List<ModelInspectionResult>();
                 annotated = frame.Clone();
             }
 
@@ -270,6 +279,10 @@ namespace YOLO_OpenCV_Detection
 
                 lstDetections.BeginUpdate();
                 lstDetections.Items.Clear();
+                foreach (var insp in inspections)
+                {
+                    lstDetections.Items.Add(insp.ToString());
+                }
                 foreach (var det in detections)
                 {
                     lstDetections.Items.Add(det.ToString());

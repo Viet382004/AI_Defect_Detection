@@ -71,28 +71,76 @@ namespace YOLO_OpenCV_Detection.Helpers
             foreach (var det in detections)
             {
                 var color = Palette[Math.Abs(det.ClassId) % Palette.Length];
-                var rect = new Rect(
-                    (int)Math.Max(0, det.BoundingBox.X),
-                    (int)Math.Max(0, det.BoundingBox.Y),
-                    (int)det.BoundingBox.Width,
-                    (int)det.BoundingBox.Height);
-
-                Cv2.Rectangle(output, rect, color, 2);
-
+                string idPrefix = det.TrackId > 0 ? $"#{det.TrackId} " : string.Empty;
                 string text = showConfidence
-                    ? $"{det.Label} {det.Confidence:P0}"
-                    : det.Label;
+                    ? $"{idPrefix}{det.Label} {det.Confidence:P0}"
+                    : $"{idPrefix}{det.Label}";
 
-                var textSize = Cv2.GetTextSize(text, HersheyFonts.HersheySimplex, 0.55, 1, out int baseline);
-                int labelY = Math.Max(rect.Y, textSize.Height + 6);
-
-                var bgRect = new Rect(rect.X, labelY - textSize.Height - 6, textSize.Width + 8, textSize.Height + baseline + 4);
-                Cv2.Rectangle(output, bgRect, color, -1);
-                Cv2.PutText(output, text, new OpenCvSharp.Point(rect.X + 4, labelY - 4),
-                    HersheyFonts.HersheySimplex, 0.55, Scalar.White, 1, LineTypes.AntiAlias);
+                DrawBoxWithLabel(output, det.BoundingBox, text, color, thickness: 2);
             }
 
             return output;
+        }
+
+        /// <summary>
+        /// Draws tracked objects with OK (Green, >= 2 labels) / NG (Red, &lt; 2 labels) status on models.
+        /// </summary>
+        public static Mat DrawInspectionResults(
+            Mat source,
+            IEnumerable<DetectionResult> detections,
+            IReadOnlyList<ModelInspectionResult> inspections,
+            bool showConfidence = true)
+        {
+            var output = source.Clone();
+            var inspectionByModel = new Dictionary<DetectionResult, ModelInspectionResult>();
+            foreach (var item in inspections)
+            {
+                inspectionByModel[item.Model] = item;
+            }
+
+            foreach (var det in detections)
+            {
+                string idPrefix = det.TrackId > 0 ? $"#{det.TrackId} " : string.Empty;
+
+                if (inspectionByModel.TryGetValue(det, out var inspection))
+                {
+                    Scalar statusColor = inspection.IsOk
+                        ? new Scalar(0, 200, 0)   // Green = OK
+                        : new Scalar(0, 0, 255);  // Red = NG
+
+                    string text = $"{idPrefix}{det.Label} [{inspection.StatusText} {inspection.AttachedLabels.Count}/{inspection.RequiredLabels}]";
+                    DrawBoxWithLabel(output, det.BoundingBox, text, statusColor, thickness: 3);
+                }
+                else
+                {
+                    var color = Palette[Math.Abs(det.ClassId) % Palette.Length];
+                    string text = showConfidence
+                        ? $"{idPrefix}{det.Label} {det.Confidence:P0}"
+                        : $"{idPrefix}{det.Label}";
+                    DrawBoxWithLabel(output, det.BoundingBox, text, color, thickness: 2);
+                }
+            }
+
+            return output;
+        }
+
+        private static void DrawBoxWithLabel(Mat output, RectangleF box, string text, Scalar color, int thickness)
+        {
+            var rect = new Rect(
+                (int)Math.Max(0, box.X),
+                (int)Math.Max(0, box.Y),
+                (int)box.Width,
+                (int)box.Height);
+
+            Cv2.Rectangle(output, rect, color, thickness);
+
+            var textSize = Cv2.GetTextSize(text, HersheyFonts.HersheySimplex, 0.55, 1, out int baseline);
+            int labelY = Math.Max(rect.Y, textSize.Height + 6);
+
+            var bgRect = new Rect(rect.X, labelY - textSize.Height - 6, textSize.Width + 8, textSize.Height + baseline + 4);
+            Cv2.Rectangle(output, bgRect, color, -1);
+            Cv2.PutText(output, text, new OpenCvSharp.Point(rect.X + 4, labelY - 4),
+                HersheyFonts.HersheySimplex, 0.55, Scalar.White, 1, LineTypes.AntiAlias);
         }
 
         public static void DrawFps(Mat frame, double fps)
